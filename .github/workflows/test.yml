@@ -42,11 +42,11 @@ jobs:
         ports:
           - 5432:5432
       memcached:
-        image: memcached:1.6.45-alpine
+        image: memcached:1.6.46-alpine
         ports:
           - 11211:11211
       redis:
-        image: redis:8.12.0-alpine
+        image: redis:8.12.1-alpine
         ports:
           - 6379:6379
     steps:
@@ -56,9 +56,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: '0.13.12'
+          version: '0.13.13'
           enable-cache: false
       - uses: actions/setup-node@v7
         with:
