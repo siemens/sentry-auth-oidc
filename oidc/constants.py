@@ -11,6 +11,7 @@ SCOPE = getattr(settings, "OIDC_SCOPE", "openid email")
 WELL_KNOWN_SCHEME = "/.well-known/openid-configuration"
 ERR_INVALID_RESPONSE = "Unable to fetch user information from provider.  Please check the log."
 ISSUER = None
+JWKS_URI = None
 
 DATA_VERSION = "1"
 
@@ -23,11 +24,29 @@ if OIDC_DOMAIN:
         AUTHORIZATION_ENDPOINT = well_known_values["authorization_endpoint"]
         TOKEN_ENDPOINT = well_known_values["token_endpoint"]
         ISSUER = well_known_values["issuer"]
+        JWKS_URI = well_known_values.get("jwks_uri")
 
 
 config_issuer = getattr(settings, "OIDC_ISSUER", None)
 if config_issuer:
     ISSUER = config_issuer
+
+# Optional group-based access synchronization (off by default, see
+# ``oidc/group_sync.py`` for details). The mapping file is re-read on every
+# sync, but the settings below are snapshot at import time like the other
+# provider settings.
+GROUP_SYNC_ENABLED = getattr(settings, "OIDC_GROUP_SYNC_ENABLED", False)
+GROUPS_CLAIM = getattr(settings, "OIDC_GROUPS_CLAIM", "groups")
+GROUPS_CLAIM_SOURCE = getattr(settings, "OIDC_GROUPS_CLAIM_SOURCE", "id_token")
+GROUP_MAPPING_FILE = getattr(settings, "OIDC_GROUP_MAPPING_FILE", None)
+# Inline mapping (usually a dict) for tests and setups without a file; the
+# file takes precedence when both are configured.
+GROUP_MAPPING_INLINE = getattr(settings, "OIDC_GROUP_MAPPING", None)
+JWKS_ENDPOINT = getattr(settings, "OIDC_JWKS_ENDPOINT", None) or JWKS_URI
+
+#: Pipeline state key holding the resolved list of group names for the
+#: current login attempt.
+GROUPS_STATE_KEY = "oidc_group_sync_groups"
 
 # Provider name for display in the Sentry UI.
 PROVIDER_NAME = getattr(settings, "OIDC_PROVIDER_NAME", None) or ISSUER or "OIDC"
