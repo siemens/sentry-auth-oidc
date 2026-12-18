@@ -99,6 +99,145 @@ required endpoints by yourself (autorization_endpoint, token_endpoint, userinfo_
 
     OIDC_ISSUER = "Google"
 
+Group-Based Access Synchronization
+----------------------------------
+
+Optional feature (disabled by default; default behavior is unchanged) that
+synchronizes a user's Sentry **organization role** and **team memberships**
+from the groups the IdP reports for the user.
+
+.. warning::
+
+    This is a **full sync**: whenever the feature is enabled, a user ends up
+    in *exactly* the teams the mapping assigns to the user's groups and in
+    **no other team** — including teams they were added to manually. Users
+    whose groups no longer match any mapping entry lose all team memberships.
+    Configure the mapping so that the union of its ``teams`` entries covers
+    every team you want SSO users to be able to belong to.
+
+Enabling it
+~~~~~~~~~~~
+
+.. code-block:: python
+
+    OIDC_GROUP_SYNC_ENABLED = True          # master switch (default: False)
+    OIDC_GROUP_MAPPING_FILE = "/etc/sentry/group-mapping.json"
+    # alternative / complement: inline mapping (the file wins when both are set)
+    # OIDC_GROUP_MAPPING = {"version": 1, ...}
+
+    OIDC_GROUPS_CLAIM = "groups"            # dotted claim path, default: "groups"
+    OIDC_GROUPS_CLAIM_SOURCE = "id_token"   # one of: id_token | userinfo | access_token
+    OIDC_JWKS_ENDPOINT = None               # optional; falls back to the jwks_uri from discovery
+
+Behavior
+~~~~~~~~
+
+- During the **interactive login** the groups claim is resolved. A missing or
+  malformed claim, an unverifiable token, or a missing/invalid mapping file
+  **rejects the login** with an understandable error screen (details are
+  logged). If everything is fine, the sync runs once the user's identity and
+  organization membership are established.
+- ``denyUnmapped`` (see mapping schema): when it is ``true`` and **none** of
+  the user's groups matches an ``orgRoles`` entry, the user has no access at
+  all:
+
+  - **Login:** the login is rejected with a clear "no access" error screen.
+  - **Refresh:** if the token is valid and carries the claim but no
+    ``orgRoles`` group matches, the user's **identity is invalidated** (the
+    next SSO check in Sentry marks the identity as not valid, and the user is
+    locked out until a mapping matches again). No synchronization runs in
+    that case.
+
+- The same sync runs again whenever the identity is periodically **refreshed**.
+  With the ``id_token`` source, the **new** id token returned by the token
+  refresh is cryptographically verified against the JWKS (as the access
+  token is) and its claim is read from that verified token — the old,
+  stored token is never trusted blindly. If the refresh response does not
+  contain an id token, the sync is skipped with a warning. Aside from the
+  explicit ``denyUnmapped`` invalidation above, a failed sync on the refresh
+  path is only logged and **never** invalidates the user's identity.
+- The mapping file (``OIDC_GROUP_MAPPING_FILE``) is **re-read on every sync**,
+  so mapping changes take effect on the next login/refresh without a restart.
+- The mapping applies to the organization the user logs into.
+- The last remaining owner of an organization is never demoted (logged as a
+  warning); team slugs that do not exist yet are skipped with a warning and
+  picked up on the next sync (handy when teams are created asynchronously by
+  automation).
+
+Mapping Schema
+~~~~~~~~~~~~~~
+
+Versioned JSON; ``version`` must be ``1``.
+
+.. code-block:: json
+
+    {
+        "version": 1,
+        "defaultOrgRole": "member",
+        "denyUnmapped": true,
+        "orgRoles": [
+            {"group": "secops-admins", "role": "admin"},
+            {"group": "platform-owners", "role": "owner"}
+        ],
+        "teams": [
+            {"team": "secops", "group": "secops-admins", "role": "admin"},
+            {"team": "frontend", "group": "frontend-team", "role": "contributor"}
+        ]
+    }
+
+- ``defaultOrgRole``: ``member`` | ``admin`` | ``manager`` | ``owner`` — the
+  organization role applied when none of the user's groups matches an
+  ``orgRoles`` entry (may lower the current role, except for the last owner).
+- ``denyUnmapped`` (optional, default ``false``): when ``true``, a user whose
+  groups do not match any ``orgRoles`` entry is considered *unauthorized*
+  and is denied at login / invalidated on refresh (see above). When a
+  ``denyUnmapped: true`` mapping has no ``orgRoles`` entries at all, *everyone*
+  is denied.
+- ``orgRoles[].role``: same set; the **highest** role of the user's matching
+  groups wins.
+- ``teams[].team``: existing team **slug**; ``teams[].role``: ``contributor``
+  | ``admin``; per team the **highest** role of the matching entries wins.
+
+Access-Token Source (JWKS Verification)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``OIDC_GROUPS_CLAIM_SOURCE = "access_token"`` verifies the access token as a
+JWT against the identity provider's JWKS (signature, ``iss``, expiration; the
+``aud`` claim is intentionally *not* checked because many IdPs do not set it
+on access tokens). The JWKS document is fetched once and cached; it is
+re-fetched automatically when the token references an unknown key id (``kid``),
+so key rotations are transparent. The JWKS URL is taken from
+``OIDC_JWKS_ENDPOINT`` or, if unset, from the ``jwks_uri`` published in the
+OIDC discovery document (``OIDC_DOMAIN``).
+
+Keycloak Example
+~~~~~~~~~~~~~~~~
+
+Expose the realm roles via a protocol mapper or claim mapping so that they end
+up in the access token under ``realm_access.roles``:
+
+.. code-block:: python
+
+    OIDC_GROUP_SYNC_ENABLED = True
+    OIDC_GROUPS_CLAIM = "realm_access.roles"   # dotted path into the token
+    OIDC_GROUPS_CLAIM_SOURCE = "access_token"
+    OIDC_GROUP_MAPPING_FILE = "/etc/sentry/keycloak-group-mapping.json"
+    OIDC_JWKS_ENDPOINT = (
+        "https://idp.example.com/realms/master/protocol/openid-connect/certs"
+    )
+
+.. code-block:: json
+
+    {
+        "version": 1,
+        "defaultOrgRole": "member",
+        "orgRoles": [{"group": "sentry:admins", "role": "admin"}],
+        "teams": [
+            {"team": "security", "group": "sentry:secops", "role": "admin"},
+            {"team": "app-frontend", "group": "sentry:frontend", "role": "contributor"}
+        ]
+    }
+
 Development
 -----------
 
