@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 
@@ -16,13 +17,17 @@ from .constants import (
     CLIENT_ID,
     CLIENT_SECRET,
     DATA_VERSION,
+    OIDC_TRUST_EMAIL_VERIFIED,
     PROVIDER_NAME,
     SCOPE,
     TOKEN_ENDPOINT,
     USERINFO_ENDPOINT,
     USERINFO_NAME_CLAIM,
 )
+from .email_verified import mark_email_verified_from_idp, normalize_email_verified
 from .views import FetchUser, oidc_configure_view
+
+logger = logging.getLogger("sentry.auth.oidc")
 
 
 class OIDCLogin(OAuth2Login):
@@ -121,10 +126,63 @@ class OIDCProvider(OAuth2Provider):
         # account-unique sub key.
         user_id = MigratingIdentityId(id=user_data["sub"], legacy_id=user_data["email"])
 
+        # Normalize to a real bool (some IdPs, e.g. Keycloak, deliver the
+        # claim as the string "true"/"false"); Sentry's trusted-provider
+        # check compares with `is True`, so the normalized value must go
+        # into the identity.
+        email_verified = normalize_email_verified(user_info.get("email_verified"))
+        data = self.get_oauth_data(data)
+        if OIDC_TRUST_EMAIL_VERIFIED:
+            # Persist the normalized claim in the identity data, which is the
+            # only part of the identity Sentry carries into the periodic
+            # identity refresh — the refresh can then honor the claim for
+            # existing users' email addresses (nothing is claimed when it
+            # was false; absence is read as "not verified").
+            data["email_verified"] = email_verified
+
         return {
             "id": user_id,
             "email": user_info.get("email"),
             "name": user_info.get(USERINFO_NAME_CLAIM),
-            "data": self.get_oauth_data(data),
-            "email_verified": user_info.get("email_verified"),
+            "data": data,
+            "email_verified": email_verified,
         }
+
+    def refresh_identity(self, auth_identity):
+        super().refresh_identity(auth_identity)
+        _mark_refresh_email_verified(auth_identity)
+
+
+def _mark_refresh_email_verified(auth_identity) -> None:
+    """Verify the user's email if a trusted claim was recorded at login.
+
+    The claim is honored only when it is actually available — ``build_identity`` persists the
+    normalized claim into the identity data when the feature is enabled, and
+    the periodic refresh only carries that data. Failures here must never
+    invalidate the refreshed identity.
+    """
+    if not OIDC_TRUST_EMAIL_VERIFIED:
+        return
+    try:
+        data = auth_identity.data or {}
+        if data.get("email_verified") is not True:
+            # No claim recorded (feature off at the login time, or IdP said
+            # unverified): nothing to verify on this path.
+            return
+        user_id = auth_identity.user_id
+        email = auth_identity.user.email
+    except Exception:  # noqa: BLE001 - the mark is best effort
+        logger.debug("email_verified mark skipped during identity refresh (no usable identity)")
+        return
+    try:
+        if mark_email_verified_from_idp(user_id=user_id, email=email):
+            logger.info(
+                "the trusted IdP email_verified claim marked the user's email "
+                "verified (identity refresh, user %s)",
+                user_id,
+            )
+    except Exception:  # noqa: BLE001 - never propagate from the refresh task
+        logger.exception(
+            "email_verified mark failed during identity refresh (user %s)",
+            user_id,
+        )
