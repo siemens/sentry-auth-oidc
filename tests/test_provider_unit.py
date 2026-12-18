@@ -69,6 +69,12 @@ MISSING = object()
 
 def module(name, **attrs):
     value = types.ModuleType(name)
+    # Preserve the real package search path so that imports of *other*
+    # sentry submodules (e.g. by Sentry's pytest plugin during teardown) keep
+    # resolving to the real modules instead of failing on the stub.
+    previous = sys.modules.get(name)
+    if previous is not None and getattr(previous, "__path__", None) is not None:
+        value.__path__ = list(previous.__path__)
     for key, attr in attrs.items():
         setattr(value, key, attr)
     sys.modules[name] = value

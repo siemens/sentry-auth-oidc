@@ -99,6 +99,45 @@ required endpoints by yourself (autorization_endpoint, token_endpoint, userinfo_
 
     OIDC_ISSUER = "Google"
 
+Trusting the IdP's ``email_verified`` Claim (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default Sentry does not trust an OIDC provider's ``email_verified`` claim:
+brand-new SSO users receive a confirmation email, and their email address stays
+marked as unverified. Enable this feature when your identity provider itself
+guarantees that email addresses are verified (most corporate IdPs do, e.g.
+Keycloak/Okta/Azure AD with enforced email verification):
+
+.. code-block:: python
+
+    OIDC_TRUST_EMAIL_VERIFIED = True   # default: False (behavior unchanged)
+
+Effect (requires a Sentry version with the trusted-provider mechanism, i.e.
+``sentry.auth.email_verification``; on older versions the plugin logs a
+warning and behaves as before):
+
+- **New users:** the provider is registered in Sentry's
+  ``TRUSTED_EMAIL_VERIFIED_PROVIDERS`` registry at startup. When the IdP
+  certifies the address (``email_verified: true``), Sentry skips the
+  confirmation email and marks the new user's email as verified directly.
+- **Existing users:** on every SSO login the user's ``UserEmail`` entry for
+  the claimed address is marked ``is_verified = true`` (case-insensitive
+  match). The claim is normalized to a real boolean — IdPs such as Keycloak
+  deliver it as the string ``"true"``, which Sentry's strict check would not
+  accept unnormalized.
+- **Periodic identity refresh:** the mark is repeated, but **only** when the
+  claim was recorded from a login (persisted in the identity data). If the
+  claim is not available there, nothing is touched.
+
+.. warning::
+
+    This is a **trust boundary**. Only enable the setting when your IdP
+    actively verifies email addresses (enforced in its policy). Otherwise an
+    attacker who registers an unverified address at the IdP would get that
+    address treated as verified in Sentry — which can weaken account-protection
+    features that rely on verified emails (e.g. ownership proofs).
+
+
 Development
 -----------
 
